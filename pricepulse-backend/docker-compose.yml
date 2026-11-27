@@ -1,0 +1,22 @@
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: pricepulse-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: pricepulse
+      MYSQL_USER: pricepulse_user
+      MYSQL_PASSWORD: pricepulse_pass
+      MYSQL_ROOT_PASSWORD: root_password
+    ports:
+      - "3306:3306"
+    volumes:
+      - pricepulse_mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-proot_password"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pricepulse_mysql_data:
