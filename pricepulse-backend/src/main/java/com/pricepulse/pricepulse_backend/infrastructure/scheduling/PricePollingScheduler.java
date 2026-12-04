@@ -3,15 +3,18 @@ package com.pricepulse.pricepulse_backend.infrastructure.scheduling;
 import com.pricepulse.pricepulse_backend.application.service.PriceAnalyticsService;
 import com.pricepulse.pricepulse_backend.application.service.ProductIngestionService;
 import com.pricepulse.pricepulse_backend.application.service.ResolvedListingResult;
+import com.pricepulse.pricepulse_backend.domain.event.PriceDropDetectedEvent;
 import com.pricepulse.pricepulse_backend.domain.exception.DomExtractionException;
 import com.pricepulse.pricepulse_backend.domain.exception.ScrapingException;
 import com.pricepulse.pricepulse_backend.domain.model.PollingTier;
 import com.pricepulse.pricepulse_backend.domain.model.StoreType;
+import com.pricepulse.pricepulse_backend.infrastructure.persistence.entity.CanonicalProduct;
 import com.pricepulse.pricepulse_backend.infrastructure.persistence.entity.ContainerItem;
 import com.pricepulse.pricepulse_backend.infrastructure.persistence.entity.StoreListing;
 import com.pricepulse.pricepulse_backend.infrastructure.persistence.repository.StoreListingRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -30,15 +33,18 @@ public class PricePollingScheduler {
     private final StoreListingRepository storeListingRepository;
     private final ProductIngestionService productIngestionService;
     private final PriceAnalyticsService priceAnalyticsService;
+    private final ApplicationEventPublisher eventPublisher;
 
     public PricePollingScheduler(
             StoreListingRepository storeListingRepository,
             ProductIngestionService productIngestionService,
-            PriceAnalyticsService priceAnalyticsService
+            PriceAnalyticsService priceAnalyticsService,
+            ApplicationEventPublisher eventPublisher
     ) {
         this.storeListingRepository = storeListingRepository;
         this.productIngestionService = productIngestionService;
         this.priceAnalyticsService = priceAnalyticsService;
+        this.eventPublisher = eventPublisher;
     }
 
     @Scheduled(fixedDelayString = "${pricepulse.polling.fixed-delay-ms:60000}", initialDelayString = "${pricepulse.polling.initial-delay-ms:30000}")
@@ -65,9 +71,23 @@ public class PricePollingScheduler {
             ResolvedListingResult result = productIngestionService.refreshListing(listing);
             List<ContainerItem> triggeredAlerts = priceAnalyticsService.updateAnalyticsAndSchedule(result, previousPrice);
 
-            if (!triggeredAlerts.isEmpty()) {
-                log.info("Target price reached for canonicalProductId={} ({} active alert subscriptions)",
-                        result.canonicalProduct().getId(), triggeredAlerts.size());
+            CanonicalProduct hub = result.canonicalProduct();
+            StoreListing updatedListing = result.storeListing();
+            Instant detectedAt = Instant.now();
+
+            for (ContainerItem item : triggeredAlerts) {
+                eventPublisher.publishEvent(new PriceDropDetectedEvent(
+                        item.getId(),
+                        updatedListing.getId(),
+                        hub.getId(),
+                        hub.getCanonicalName(),
+                        updatedListing.getStoreName(),
+                        updatedListing.getCanonicalUrl(),
+                        item.getContainer().getUser().getEmail(),
+                        updatedListing.getCurrentPrice(),
+                        item.getTargetPrice(),
+                        detectedAt
+                ));
             }
         } catch (ScrapingException ex) {
             log.warn("Scraping backoff for listingId={} store={} status={}: {}",

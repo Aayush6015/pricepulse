@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -36,6 +37,9 @@ class PricePollingSchedulerTest {
     @Mock
     private PriceAnalyticsService priceAnalyticsService;
 
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
+
     private PricePollingScheduler scheduler;
 
     @BeforeEach
@@ -43,7 +47,8 @@ class PricePollingSchedulerTest {
         scheduler = new PricePollingScheduler(
                 storeListingRepository,
                 productIngestionService,
-                priceAnalyticsService
+                priceAnalyticsService,
+                eventPublisher
         );
     }
 
@@ -74,5 +79,6 @@ class PricePollingSchedulerTest {
         assertNotNull(blockedAmazon.getNextCheckAt());
         verify(storeListingRepository).save(blockedAmazon);
         verify(priceAnalyticsService).updateAnalyticsAndSchedule(successResult, new BigDecimal("950.00"));
+        verifyNoInteractions(eventPublisher);
     }
 }
