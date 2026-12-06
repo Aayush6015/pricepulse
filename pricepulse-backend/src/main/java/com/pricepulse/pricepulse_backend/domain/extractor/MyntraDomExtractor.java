@@ -8,76 +8,202 @@ import org.jsoup.nodes.Element;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.net.URI;
+import java.util.Arrays;
 import java.util.Locale;
-import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 @Component
-public class MyntraDomExtractor implements DomExtractorStrategy{
-    
-    @Override 
-    public StoreType supportedStore(){
+public class MyntraDomExtractor implements DomExtractorStrategy {
+
+    private static final Pattern BRAND_PREFIX_PATTERN = Pattern
+            .compile("^(.+?)\\s+(?:Men|Women|Boys|Girls|Unisex|Kids)\\b");
+
+    @Override
+    public StoreType supportedStore() {
         return StoreType.MYNTRA;
     }
 
-    @Override 
-    public ScrapedProductData extract(Document doc){
-        String jsonLd = DomParsingUtils.findProductJsonLd(doc).orElse("");
-        String myxPayload = findMyxStateJson(doc).orElse("");
+    @Override
+    public ScrapedProductData extract(Document document) {
+        // 1. Hydrated DOM selectors (when rendered via browser)
+        String domBrand = firstNonBlankElementText(document, "h1.pdp-title", ".pdp-title");
+        String domTitle = firstNonBlankElementText(document, "h1.pdp-name", ".pdp-name");
 
-        String brand = DomParsingUtils.firstText(doc, "h1.pdp-title")
-            .or(() -> DomParsingUtils.extractJsonField(jsonLd, "brand"))
-            .or(()->DomParsingUtils.extractJsonField(myxPayload, "brandName"))
-            .orElse("Unknown");
+        // 2. JSON-LD <script type="application/ld+json"> block
+        String ldBlock = extractProductJsonLdBlock(document);
+        String ldTitle = extractRegexGroup(ldBlock, "\"name\"\\s*:\\s*\"([^\"]+)\"");
+        String ldBrand = firstNonBlank(
+                extractRegexGroup(ldBlock, "\"brand\"\\s*:\\s*\\{[^}]*?\"name\"\\s*:\\s*\"([^\"]+)\""),
+                extractRegexGroup(ldBlock, "\"brand\"\\s*:\\s*\"([^\"]+)\""));
 
-        String name = DomParsingUtils.firstText(doc, "h1.pdp-name")
-        .or(()->DomParsingUtils.extractJsonField(jsonLd, "name"))
-        .or(()->DomParsingUtils.extractJsonField(myxPayload, "name"))
-        .orElseThrow(()->new DomExtractionException("Myntra product title not found"));
+        // 3. Embedded window.__myx JSON state fallback
+        String html = document.html();
+        String myxBrand = firstNonBlank(
+                extractRegexGroup(html, "\"brand\"\\s*:\\s*\\{\\s*\"name\"\\s*:\\s*\"([^\"]+)\""),
+                extractRegexGroup(html, "\"brandName\"\\s*:\\s*\"([^\"]+)\""));
+        String myxTitle = extractRegexGroup(html, "\"name\"\\s*:\\s*\"([^\"]+)\"\\s*,\\s*\"subTitle\"");
 
-        String fullTitle = name.toLowerCase(Locale.ROOT).startsWith(brand.toLowerCase(Locale.ROOT))
-        ? name
-        : brand + " " + name;
+        String brand = firstNonBlank(domBrand, ldBrand, myxBrand);
+        String rawTitle = firstNonBlank(domTitle, ldTitle, myxTitle)
+                .replaceFirst("(?i)^unknown\\s+", "")
+                .trim();
 
-        String priceText = DomParsingUtils.firstText(doc, "span.pdp-price strong", "span.pdp-price")
-            .or(()->DomParsingUtils.extractJsonField(jsonLd, "price"))
-            .or(()->DomParsingUtils.extractJsonField(myxPayload, "discounted"))
-            .or(()->DomParsingUtils.extractJsonField(myxPayload, "price"))
-            .orElseThrow(()-> new DomExtractionException("Myntra current price not found"));
+        if (brand.isBlank()) {
+            brand = inferBrand(document, rawTitle);
+        }
 
-        BigDecimal currentPrice = DomParsingUtils.parsePrice(priceText,"Myntra current price");
+        String fullTitle;
+        if (!brand.isBlank()
+                && !brand.equalsIgnoreCase("Unknown")
+                && !rawTitle.toLowerCase(Locale.ROOT).startsWith(brand.toLowerCase(Locale.ROOT))) {
+            fullTitle = brand + " " + rawTitle;
+        } else {
+            fullTitle = rawTitle;
+        }
 
-        BigDecimal mrp = DomParsingUtils.firstText(doc, "span.pdp-mrp s", "span.pdp-mrp")
-            .or(()->DomParsingUtils.extractJsonField(myxPayload, "mrp"))
-            .flatMap(DomParsingUtils::parseOptionalPrice)
-            .orElse(currentPrice);
+        BigDecimal price = extractPrice(document, ldBlock, html);
+        if (fullTitle.isBlank() || price == null) {
+            throw new DomExtractionException("Missing title or price in MYNTRA response");
+        }
 
-        String availability = DomParsingUtils.extractJsonField(jsonLd, "availability").orElse("InStock");
-        boolean inStock = !availability.toLowerCase(Locale.ROOT).contains("outofstock")
-            && !myxPayload.contains("\"outOfStock\":true")
-            && doc.selectFirst(".pdp-out-of-stock") == null;
-
-        String category = DomParsingUtils.firstText(doc,"div.breadcrumbs-container a:nth-last-of-type(2)")
-            .or(()->DomParsingUtils.extractJsonField(myxPayload, "articleType"))
-            .orElse("Apparel");
+        boolean inStock = !ldBlock.toLowerCase(Locale.ROOT).contains("outofstock")
+                && document.selectFirst(".size-buttons-out-of-stock-label") == null;
+        String resolvedBrand = brand.isBlank() ? "Unknown" : brand;
+        BigDecimal mrp = extractMrp(document, html, price);
+        String category = "Apparel";
 
         return new ScrapedProductData(
-            fullTitle,
-            currentPrice,
-            mrp,
-            inStock,
-            brand,
-            category,
-            DomParsingUtils.extractVariantAttributes(fullTitle)
-        );
+                fullTitle,
+                price,
+                mrp,
+                inStock,
+                resolvedBrand,
+                category,
+                DomParsingUtils.extractVariantAttributes(fullTitle));
     }
 
-    private Optional<String> findMyxStateJson(Document doc){
-        for(Element script : doc.select("script")){
+    private String extractProductJsonLdBlock(Document document) {
+        for (Element script : document.select("script[type=application/ld+json]")) {
             String data = script.data();
-            if(data.contains("window.__myx")){
-                return Optional.of(data);
+            if (data.contains("\"@type\"") && data.contains("Product")) {
+                return data;
             }
         }
-        return Optional.empty();
+        return "";
+    }
+
+    private String inferBrand(Document document, String cleanTitle) {
+        Matcher titleMatcher = BRAND_PREFIX_PATTERN.matcher(cleanTitle);
+        if (titleMatcher.find()) {
+            return titleMatcher.group(1).trim();
+        }
+
+        Element canonicalLink = document.selectFirst("link[rel=canonical]");
+        if (canonicalLink != null) {
+            String href = canonicalLink.attr("href");
+            try {
+                String[] segments = URI.create(href).getPath().split("/");
+                if (segments.length >= 4 && !segments[2].equals("b")) {
+                    return Arrays.stream(segments[2].replace('+', ' ').replace('-', ' ').trim().split("\\s+"))
+                            .map(w -> (w.equalsIgnoreCase("of") || w.equalsIgnoreCase("and"))
+                                    ? w.toLowerCase(Locale.ROOT)
+                                    : Character.toUpperCase(w.charAt(0)) + w.substring(1).toLowerCase(Locale.ROOT))
+                            .collect(Collectors.joining(" "));
+                }
+            } catch (Exception ignored) {
+                // Fall back to Unknown if canonical href is relative or malformed
+            }
+        }
+        return "Unknown";
+    }
+
+    private BigDecimal extractPrice(Document document, String ldBlock, String html) {
+        String domPriceText = firstNonBlankElementText(document, ".pdp-price strong",
+                ".pdp-discount-container .pdp-price");
+        BigDecimal domPrice = parsePrice(domPriceText);
+        if (domPrice != null) {
+            return domPrice;
+        }
+
+        String ldPriceText = firstNonBlank(
+                extractRegexGroup(ldBlock, "\"price\"\\s*:\\s*\"?(\\d+(?:\\.\\d+)?)\"?"),
+                extractRegexGroup(ldBlock, "\"lowPrice\"\\s*:\\s*\"?(\\d+(?:\\.\\d+)?)\"?"));
+        BigDecimal ldPrice = parsePrice(ldPriceText);
+        if (ldPrice != null) {
+            return ldPrice;
+        }
+
+        String myxPriceText = firstNonBlank(
+                extractRegexGroup(html, "\"discountedPrice\"\\s*:\\s*(\\d+(?:\\.\\d+)?)"),
+                extractRegexGroup(html, "\"price\"\\s*:\\s*\"?(\\d+(?:\\.\\d+)?)\"?"));
+        return parsePrice(myxPriceText);
+    }
+
+    private BigDecimal extractMrp(Document document, String html, BigDecimal currentPrice) {
+        String domMrpText = firstNonBlankElementText(document, ".pdp-mrp s", ".pdp-mrp");
+        BigDecimal domMrp = parsePrice(domMrpText);
+        if (domMrp != null && domMrp.compareTo(currentPrice) >= 0) {
+            return domMrp;
+        }
+
+        String myxMrpText = extractRegexGroup(html, "\"mrp\"\\s*:\\s*\"?(\\d+(?:\\.\\d+)?)\"?");
+        BigDecimal myxMrp = parsePrice(myxMrpText);
+        if (myxMrp != null && myxMrp.compareTo(currentPrice) >= 0) {
+            return myxMrp;
+        }
+
+        return currentPrice;
+    }
+
+    private BigDecimal parsePrice(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String digits = raw.replaceAll("[^0-9.]", "");
+        if (digits.isEmpty()) {
+            return null;
+        }
+        try {
+            BigDecimal value = new BigDecimal(digits);
+            return value.compareTo(BigDecimal.ZERO) > 0 ? value : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private String firstNonBlankElementText(Document doc, String... selectors) {
+        for (String selector : selectors) {
+            Element el = doc.selectFirst(selector);
+            if (el != null && !el.text().isBlank()) {
+                return cleanBrand(el.text());
+            }
+        }
+        return "";
+    }
+
+    private String cleanBrand(String value) {
+        String trimmed = value == null ? "" : value.trim();
+        return trimmed.equalsIgnoreCase("Unknown") ? "" : trimmed;
+    }
+
+    private String firstNonBlank(String... values) {
+        for (String v : values) {
+            String cleaned = cleanBrand(v);
+            if (!cleaned.isEmpty()) {
+                return cleaned;
+            }
+        }
+        return "";
+    }
+
+    private String extractRegexGroup(String text, String regex) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        Matcher matcher = Pattern.compile(regex).matcher(text);
+        return matcher.find() ? matcher.group(1).trim() : "";
     }
 }

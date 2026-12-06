@@ -15,88 +15,76 @@ import java.util.Set;
 @Component
 public class HttpRedirectResolver implements RedirectResolver {
 
-    private final AjioNormalizer ajioNormalizer;
+    private static final Set<String> SHORTENER_HOSTS = Set.of(
+            "amzn.in",
+            "amzn.to",
+            "fkrt.it",
+            "dl.flipkart.com",
+            "myntr.it",
+            "ajiio.in",
+            "ajio.me",
+            "bit.ly",
+            "tinyurl.com"
+    );
 
-    private static final Set<String> ALLOWED_SHORTENER_HOSTS = Set.of(
-            "amzn.in", "amzn.to", "dl.flipkart.com", "fkrt.it", "myntr.it", "myntra.com", "ajio.me");
-
-    private static final int MAX_REDIRECT_HOPS = 3;
     private final HttpClient httpClient;
 
-    public HttpRedirectResolver(AjioNormalizer ajioNormalizer) {
+    public HttpRedirectResolver() {
         this.httpClient = HttpClient.newBuilder()
                 .followRedirects(HttpClient.Redirect.NEVER)
-                .connectTimeout(Duration.ofSeconds(5))
+                .connectTimeout(Duration.ofSeconds(10))
                 .build();
-        this.ajioNormalizer = ajioNormalizer;
     }
 
     @Override
     public String resolve(String rawUrl) {
-        String currentUrl = rawUrl;
-        for (int hop = 0; hop < MAX_REDIRECT_HOPS; hop++) {
-            URI uri = parseUri(currentUrl);
-            String host = extractNormalizedHost(uri);
+        URI uri = parseUri(rawUrl);
+        String host = extractNormalizedHost(uri);
 
-            if (!ALLOWED_SHORTENER_HOSTS.contains(host)) {
-                return currentUrl;
-            }
-
-            currentUrl = fetchNextLocationHeader(uri);
+        if (!SHORTENER_HOSTS.contains(host)) {
+            return rawUrl;
         }
-        throw new UrlNormalizationException("Too many redirects while expanding short URL: " + rawUrl);
-    }
 
-    private String fetchNextLocationHeader(URI uri) {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(uri)
+                .timeout(Duration.ofSeconds(10))
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                .method("HEAD", HttpRequest.BodyPublishers.noBody())
+                .build();
+
         try {
-            HttpRequest request = HttpRequest.newBuilder(uri)
-                    .method("HEAD", HttpRequest.BodyPublishers.noBody())
-                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                    .timeout(Duration.ofSeconds(5))
-                    .build();
-
             HttpResponse<Void> response = httpClient.send(request, HttpResponse.BodyHandlers.discarding());
-            if (response.statusCode() == 405) {
-                HttpRequest gRequest = HttpRequest.newBuilder(uri)
-                        .GET()
-                        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                        .timeout(Duration.ofSeconds(5))
-                        .build();
-                response = httpClient.send(gRequest, HttpResponse.BodyHandlers.discarding());
-            }
-
             return response.headers()
                     .firstValue("Location")
                     .map(location -> uri.resolve(location).toString())
-                    .orElseThrow(() -> new UrlNormalizationException(
-                            "Shortener URL did not return a Location header: " + uri));
-        } catch (IOException e) {
-            throw new UrlNormalizationException("Network error expanding short URL: " + uri, e);
+                    .orElseThrow(() -> new UrlNormalizationException("Shortener URL did not return a Location header: " + rawUrl));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new UrlNormalizationException("Interrupted while expanding short URL: " + uri, e);
+            throw new UrlNormalizationException("Interrupted while expanding shortener URL: " + rawUrl);
+        } catch (IOException e) {
+            throw new UrlNormalizationException("Failed to expand shortener URL: " + rawUrl);
         }
     }
 
-    static URI parseUri(String url) {
+    public static URI parseUri(String rawUrl) {
         try {
-            URI uri = URI.create(url.trim());
-            if (uri.getScheme() == null
-                    || (!uri.getScheme().equalsIgnoreCase("http") && !uri.getScheme().equalsIgnoreCase("https"))) {
-                throw new UrlNormalizationException("URL must start with http:// or https://");
-            }
-            if (uri.getHost() == null || uri.getHost().isBlank()) {
-                throw new UrlNormalizationException("URL is missing a valid host: " + url);
+            URI uri = URI.create(rawUrl);
+            String scheme = uri.getScheme();
+            if (scheme == null || (!scheme.equalsIgnoreCase("http") && !scheme.equalsIgnoreCase("https"))) {
+                throw new UrlNormalizationException("Only HTTP and HTTPS URLs are supported: " + rawUrl);
             }
             return uri;
-        } catch (IllegalArgumentException e) {
-            throw new UrlNormalizationException("Malformed URL syntax: " + url, e);
+        } catch (IllegalArgumentException ex) {
+            throw new UrlNormalizationException("Malformed product URL: " + rawUrl);
         }
-
     }
 
-    static String extractNormalizedHost(URI uri) {
-        String host = uri.getHost().toLowerCase(Locale.ROOT);
-        return host.startsWith("www.") ? host.substring(4) : host;
+    public static String extractNormalizedHost(URI uri) {
+        String host = uri.getHost();
+        if (host == null || host.isBlank()) {
+            throw new UrlNormalizationException("URL is missing a valid host: " + uri);
+        }
+        String lower = host.toLowerCase(Locale.ROOT);
+        return lower.startsWith("www.") ? lower.substring(4) : lower;
     }
 }

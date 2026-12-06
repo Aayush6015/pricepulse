@@ -2,6 +2,8 @@ package com.pricepulse.pricepulse_backend.infrastructure.scraping;
 
 import com.pricepulse.pricepulse_backend.domain.exception.ScrapingException;
 import com.pricepulse.pricepulse_backend.domain.model.StoreType;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -19,6 +21,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.zip.GZIPInputStream;
@@ -26,10 +29,13 @@ import java.util.zip.GZIPInputStream;
 @Component
 public class StoreHttpClient {
 
+    private static final Logger log = LoggerFactory.getLogger(StoreHttpClient.class);
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(15);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(20);
     private static final long MIN_STORE_GAP_MS = 2_500L;
     private static final long MAX_JITTER_MS = 1_500L;
+
+    private static final Set<StoreType> BROWSER_FIRST_STORES = Set.of(StoreType.AJIO, StoreType.MYNTRA);
 
     private static final List<String> USER_AGENTS = List.of(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -38,23 +44,30 @@ public class StoreHttpClient {
     );
 
     private final HttpClient httpClient;
+    private final PlaywrightHtmlFetcher playwrightHtmlFetcher;
     private final Map<StoreType, Instant> lastRequestByStore = new ConcurrentHashMap<>();
     private final boolean enforcePolitenessDelay;
 
     @Autowired
-    public StoreHttpClient() {
+    public StoreHttpClient(PlaywrightHtmlFetcher playwrightHtmlFetcher) {
         this(
                 HttpClient.newBuilder()
-                        .version(HttpClient.Version.HTTP_2)
+                        .version(HttpClient.Version.HTTP_1_1)
                         .followRedirects(HttpClient.Redirect.NORMAL)
                         .connectTimeout(CONNECT_TIMEOUT)
                         .build(),
+                playwrightHtmlFetcher,
                 true
         );
     }
 
     StoreHttpClient(HttpClient httpClient, boolean enforcePolitenessDelay) {
+        this(httpClient, null, enforcePolitenessDelay);
+    }
+
+    StoreHttpClient(HttpClient httpClient, PlaywrightHtmlFetcher playwrightHtmlFetcher, boolean enforcePolitenessDelay) {
         this.httpClient = httpClient;
+        this.playwrightHtmlFetcher = playwrightHtmlFetcher;
         this.enforcePolitenessDelay = enforcePolitenessDelay;
     }
 
@@ -63,6 +76,24 @@ public class StoreHttpClient {
             applyPolitenessDelay(storeType);
         }
 
+        try {
+            return fetchViaHttpClient(storeType, canonicalUrl);
+        } catch (ScrapingException ex) {
+            boolean canFallback = (ex.getStatusCode() == 403 || ex.getStatusCode() == 503)
+                    && playwrightHtmlFetcher != null
+                    && playwrightHtmlFetcher.isEnabled();
+            if (canFallback) {
+                log.info("HttpClient blocked by {} (HTTP {}), retrying with Playwright fallback",
+                        storeType, ex.getStatusCode());
+                String renderedHtml = playwrightHtmlFetcher.fetchRenderedHtml(storeType, canonicalUrl);
+                validateNotBotWall(storeType, renderedHtml);
+                return renderedHtml;
+            }
+            throw ex;
+        }
+    }
+
+    private String fetchViaHttpClient(StoreType storeType, String canonicalUrl) {
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(canonicalUrl))
                 .timeout(REQUEST_TIMEOUT)
@@ -152,10 +183,15 @@ public class StoreHttpClient {
 
     private void validateNotBotWall(StoreType storeType, String html) {
         String lower = html.toLowerCase(Locale.ROOT);
-        if (lower.contains("enter the characters you see below")
-                || lower.contains("api-services-support@amazon.com")
-                || lower.contains("cf-browser-verification")
-                || lower.contains("recaptcha")) {
+        boolean isAmazonCaptcha = lower.contains("enter the characters you see below")
+                || lower.contains("api-services-support@amazon.com");
+        boolean isWafBlock = lower.contains("cf-browser-verification")
+                || lower.contains("<title>access denied</title>")
+                || lower.contains("are you a human?");
+        boolean isStandaloneCaptcha = lower.contains("<title>captcha</title>")
+                || (lower.contains("g-recaptcha") && html.length() < 25_000);
+
+        if (isAmazonCaptcha || isWafBlock || isStandaloneCaptcha) {
             throw new ScrapingException("Bot challenge / CAPTCHA page returned by " + storeType, 403);
         }
     }
