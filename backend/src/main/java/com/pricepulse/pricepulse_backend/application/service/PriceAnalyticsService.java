@@ -51,13 +51,25 @@ public class PriceAnalyticsService {
         hub.setActiveWatcherCount((int) watcherCount);
         canonicalProductRepository.save(hub);
 
+        List<StoreListing> listings = storeListingRepository.findByCanonicalProductId(canonicalProductId);
         if (watcherCount <= 0) {
-            List<StoreListing> listings = storeListingRepository.findByCanonicalProductId(canonicalProductId);
             for (StoreListing listing : listings) {
                 listing.setPollingTier(PollingTier.PAUSED);
                 listing.setNextCheckAt(null);
             }
             storeListingRepository.saveAll(listings);
+        } else {
+            Instant now = Instant.now();
+            List<StoreListing> pausedListings = listings.stream()
+                    .filter(l -> l.getPollingTier() == PollingTier.PAUSED)
+                    .toList();
+            if (!pausedListings.isEmpty()) {
+                for (StoreListing listing : pausedListings) {
+                    listing.setPollingTier(PollingTier.STANDARD);
+                    listing.setNextCheckAt(now);
+                }
+                storeListingRepository.saveAll(pausedListings);
+            }
         }
     }
 

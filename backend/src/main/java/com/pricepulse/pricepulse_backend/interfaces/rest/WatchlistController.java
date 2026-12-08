@@ -21,8 +21,7 @@ public class WatchlistController {
     @PostMapping
     public ResponseEntity<ContainerResponse> createContainer(
             @PathVariable Long userId,
-            @RequestBody CreateContainerRequest request
-    ) {
+            @RequestBody CreateContainerRequest request) {
         String name = request != null ? request.name() : null;
         ContainerResponse created = watchlistService.createContainer(userId, name);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
@@ -37,17 +36,24 @@ public class WatchlistController {
     public ResponseEntity<TrackedItemResponse> trackProduct(
             @PathVariable Long userId,
             @PathVariable Long containerId,
-            @RequestBody TrackProductRequest request
-    ) {
+            @RequestBody TrackProductRequest request) {
         TrackedItemResponse tracked = watchlistService.trackProductInContainer(userId, containerId, request);
         return ResponseEntity.status(HttpStatus.CREATED).body(tracked);
+    }
+
+    @PostMapping("/default/items")
+    public ResponseEntity<TrackedItemResponse> trackProductInDefaultContainer(
+            @PathVariable Long userId,
+            @RequestBody TrackProductRequest request
+    ) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(watchlistService.trackProductInDefaultContainer(userId, request));
     }
 
     @GetMapping("/{containerId}/items")
     public ResponseEntity<List<TrackedItemResponse>> getContainerItems(
             @PathVariable Long userId,
-            @PathVariable Long containerId
-    ) {
+            @PathVariable Long containerId) {
         return ResponseEntity.ok(watchlistService.getContainerItems(userId, containerId));
     }
 
@@ -56,17 +62,23 @@ public class WatchlistController {
             @PathVariable Long userId,
             @PathVariable Long containerId,
             @PathVariable Long itemId,
-            @RequestBody UpdateTrackedItemRequest request
-    ) {
+            @RequestBody UpdateTrackedItemRequest request) {
         return ResponseEntity.ok(watchlistService.updateTrackedItem(userId, containerId, itemId, request));
+    }
+
+    @DeleteMapping("/{containerId}")
+    public ResponseEntity<Void> deleteContainer(
+            @PathVariable Long userId,
+            @PathVariable Long containerId) {
+        watchlistService.deleteContainer(userId, containerId);
+        return ResponseEntity.noContent().build();
     }
 
     @DeleteMapping("/{containerId}/items/{itemId}")
     public ResponseEntity<Void> removeTrackedItem(
             @PathVariable Long userId,
             @PathVariable Long containerId,
-            @PathVariable Long itemId
-    ) {
+            @PathVariable Long itemId) {
         watchlistService.removeTrackedItem(userId, containerId, itemId);
         return ResponseEntity.noContent().build();
     }

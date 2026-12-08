@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PricePulse Quick Intake</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-group">
+      <span class="brand">PRICEPULSE</span>
+      <span class="badge">INR // EXT</span>
+    </div>
+    <a href="http://localhost:5173" target="_blank" rel="noreferrer" class="dash-link">
+      DASHBOARD ↗
+    </a>
+  </header>
+
+  <!-- FIRST-TIME EMAIL ONBOARDING VIEW -->
+  <main id="setup-view" class="panel hidden">
+    <div class="section-header">OPERATOR EMAIL SETUP</div>
+    <p class="helper-text">
+      ADD ONE OR MORE EMAILS YOU USE WITH PRICEPULSE. YOU CAN SWITCH BETWEEN THEM ANYTIME.
+    </p>
+
+    <form id="setup-add-form" class="inline-form">
+      <input
+        type="email"
+        id="setup-email-input"
+        placeholder="insaan@example.com"
+        required
+      />
+      <button type="submit" class="btn btn-secondary">+ ADD</button>
+    </form>
+
+    <div id="setup-email-list" class="chip-list"></div>
+    <div id="setup-error" class="banner banner-error hidden"></div>
+
+    <button id="setup-continue-btn" type="button" class="btn btn-primary full-width" disabled>
+      CONTINUE TO TRACKER →
+    </button>
+  </main>
+
+  <!-- MAIN PRODUCT TRACKER VIEW -->
+  <main id="tracker-view" class="panel hidden">
+    <!-- Detected Active Tab Card -->
+    <section class="tab-card">
+      <div class="tab-meta">
+        <span id="store-badge" class="store-pill">CHECKING TAB...</span>
+        <span id="tab-domain" class="mono-muted"></span>
+      </div>
+      <div id="tab-title" class="tab-title">Reading current page...</div>
+    </section>
+
+    <!-- Status / Duplicate / Error Banner -->
+    <div id="status-banner" class="banner hidden"></div>
+
+    <!-- Operator Email Selector + Add New Email -->
+    <div class="field-group">
+      <div class="field-header">
+        <label for="email-select">OPERATOR EMAIL</label>
+        <button type="button" id="toggle-add-email-btn" class="link-btn">+ ADD EMAIL</button>
+      </div>
+      <select id="email-select"></select>
+
+      <form id="inline-email-form" class="inline-form hidden">
+        <input
+          type="email"
+          id="inline-email-input"
+          placeholder="another@example.com"
+          required
+        />
+        <button type="submit" class="btn btn-secondary">SAVE</button>
+      </form>
+    </div>
+
+    <!-- Container Selector + Inline New Container -->
+    <div class="field-group">
+      <div class="field-header">
+        <label for="container-select">WATCHLIST CONTAINER</label>
+      </div>
+      <select id="container-select"></select>
+
+      <div id="new-container-group" class="hidden">
+        <input
+          type="text"
+          id="new-container-input"
+          placeholder="NEW CONTAINER NAME (E.G. LAPTOPS)..."
+          maxlength="100"
+        />
+      </div>
+    </div>
+
+    <!-- Target Price + Submit -->
+    <form id="track-form" class="field-group">
+      <div class="field-header">
+        <label for="target-price-input">TARGET PRICE (INR)</label>
+      </div>
+      <div class="submit-row">
+        <input
+          type="number"
+          id="target-price-input"
+          placeholder="₹ TARGET INR"
+          min="1"
+          step="1"
+          required
+        />
+        <button type="submit" id="submit-track-btn" class="btn btn-primary">
+          TRACK URL +
+        </button>
+      </div>
+    </form>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>

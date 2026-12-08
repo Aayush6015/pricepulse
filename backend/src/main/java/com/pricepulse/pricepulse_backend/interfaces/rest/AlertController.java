@@ -7,17 +7,27 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
-@RestController 
+@RestController
 @RequestMapping("/api/v1/users/{userId}/alerts")
 public class AlertController {
-    
+
     private final AlertNotificationService alertNotificationService;
-    public AlertController(AlertNotificationService alertNotificationService){
+
+    public AlertController(AlertNotificationService alertNotificationService) {
         this.alertNotificationService = alertNotificationService;
     }
-    @GetMapping 
-    public ResponseEntity<List<AlertNotificationResponse>> getUserAlerts(@PathVariable Long userId){
+
+    @GetMapping
+    public ResponseEntity<List<AlertNotificationResponse>> getUserAlerts(@PathVariable Long userId) {
         return ResponseEntity.ok(alertNotificationService.getUserAlerts(userId));
     }
 
+    @PatchMapping("/{alertId}/read")
+    public ResponseEntity<Void> markAlertAsRead(
+            @PathVariable Long userId,
+            @PathVariable Long alertId
+    ) {
+        alertNotificationService.markAlertAsRead(userId, alertId);
+        return ResponseEntity.noContent().build();
+    }
 }

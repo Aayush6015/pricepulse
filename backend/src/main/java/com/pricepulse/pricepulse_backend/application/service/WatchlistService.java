@@ -1,10 +1,12 @@
 package com.pricepulse.pricepulse_backend.application.service;
 
 import com.pricepulse.pricepulse_backend.application.dto.*;
+import com.pricepulse.pricepulse_backend.domain.event.PriceDropDetectedEvent;
 import com.pricepulse.pricepulse_backend.domain.exception.DuplicateResourceException;
 import com.pricepulse.pricepulse_backend.domain.exception.ResourceNotFoundException;
 import com.pricepulse.pricepulse_backend.infrastructure.persistence.entity.*;
 import com.pricepulse.pricepulse_backend.infrastructure.persistence.repository.*;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -23,27 +25,33 @@ public class WatchlistService {
     private final CanonicalProductRepository canonicalProductRepository;
     private final StoreListingRepository storeListingRepository;
     private final PriceHistoryRepository priceHistoryRepository;
+    private final AlertNotificationRepository alertNotificationRepository;
     private final ProductIngestionService productIngestionService;
     private final PriceAnalyticsService priceAnalyticsService;
+    private final ApplicationEventPublisher eventPublisher;
 
     public WatchlistService(
-        UserRepository userRepository,
-        UserContainerRepository userContainerRepository,
-        ContainerItemRepository containerItemRepository,
-        CanonicalProductRepository canonicalProductRepository,
-        StoreListingRepository storeListingRepository,
-        PriceHistoryRepository priceHistoryRepository,
-        ProductIngestionService productIngestionService,
-        PriceAnalyticsService priceAnalyticsService
-) {
+            UserRepository userRepository,
+            UserContainerRepository userContainerRepository,
+            ContainerItemRepository containerItemRepository,
+            CanonicalProductRepository canonicalProductRepository,
+            StoreListingRepository storeListingRepository,
+            PriceHistoryRepository priceHistoryRepository,
+            AlertNotificationRepository alertNotificationRepository,
+            ProductIngestionService productIngestionService,
+            PriceAnalyticsService priceAnalyticsService,
+            ApplicationEventPublisher eventPublisher
+    ) {
         this.userRepository = userRepository;
         this.userContainerRepository = userContainerRepository;
         this.containerItemRepository = containerItemRepository;
         this.canonicalProductRepository = canonicalProductRepository;
         this.storeListingRepository = storeListingRepository;
         this.priceHistoryRepository = priceHistoryRepository;
+        this.alertNotificationRepository = alertNotificationRepository;
         this.productIngestionService = productIngestionService;
         this.priceAnalyticsService = priceAnalyticsService;
+        this.eventPublisher = eventPublisher;
     }
 
     @Transactional
@@ -52,8 +60,15 @@ public class WatchlistService {
             throw new IllegalArgumentException("A valid email address is required");
         }
         String normalizedEmail = email.trim().toLowerCase();
-        return userRepository.findByEmail(normalizedEmail)
+        User user = userRepository.findByEmail(normalizedEmail)
                 .orElseGet(() -> userRepository.save(new User(normalizedEmail, "LOCAL_DEV_HASH")));
+
+        boolean hasContainers = !userContainerRepository.findByUserIdOrderByCreatedAtDesc(user.getId()).isEmpty();
+        if (!hasContainers) {
+            userContainerRepository.save(new UserContainer(user, "GENERAL"));
+        }
+
+        return user;
     }
 
     @Transactional
@@ -96,6 +111,34 @@ public class WatchlistService {
     }
 
     @Transactional
+    public void deleteContainer(Long userId, Long containerId) {
+        UserContainer container = userContainerRepository.findByIdAndUserId(containerId, userId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Container " + containerId + " not found for user " + userId));
+
+        if ("GENERAL".equalsIgnoreCase(container.getName())) {
+            throw new IllegalArgumentException("The default 'GENERAL' container cannot be deleted");
+        }
+
+        List<ContainerItem> items = containerItemRepository.findByContainerId(container.getId());
+        List<Long> itemIds = items.stream().map(ContainerItem::getId).toList();
+        List<Long> affectedProductIds = items.stream()
+                .map(item -> item.getCanonicalProduct().getId())
+                .distinct()
+                .toList();
+
+        if (!itemIds.isEmpty()) {
+            alertNotificationRepository.deleteByContainerItemIds(itemIds);
+            containerItemRepository.deleteByContainerId(container.getId());
+        }
+
+        userContainerRepository.delete(container);
+        userContainerRepository.flush();
+
+        affectedProductIds.forEach(priceAnalyticsService::syncWatcherCount);
+    }
+
+    @Transactional
     public TrackedItemResponse trackProductInContainer(Long userId, Long containerId, TrackProductRequest request) {
         if (request == null || request.url() == null || request.url().isBlank()) {
             throw new IllegalArgumentException("Product URL must not be blank");
@@ -119,11 +162,32 @@ public class WatchlistService {
         ContainerItem savedItem = containerItemRepository.save(
                 new ContainerItem(container, hub, request.targetPrice())
         );
+        priceAnalyticsService.syncWatcherCount(hub.getId());
 
-        priceAnalyticsService.updateAnalyticsAndSchedule(resolution, null);
+        List<ContainerItem> triggeredItems = priceAnalyticsService.updateAnalyticsAndSchedule(resolution, null);
         CanonicalProduct refreshedHub = canonicalProductRepository.findById(hub.getId()).orElse(hub);
+        StoreListing listing = resolution.storeListing();
+
+        boolean newlyAddedTriggered = triggeredItems.stream()
+                .anyMatch(ci -> ci.getId().equals(savedItem.getId()));
+        if (newlyAddedTriggered) {
+            publishAlertForListing(savedItem, refreshedHub, listing, container.getUser().getEmail());
+        }
 
         return buildTrackedItemResponse(savedItem, refreshedHub);
+    }
+
+    @Transactional
+    public TrackedItemResponse trackProductInDefaultContainer(Long userId, TrackProductRequest request) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + userId));
+
+        UserContainer generalContainer = userContainerRepository.findByUserIdOrderByCreatedAtDesc(userId).stream()
+                .filter(c -> "GENERAL".equalsIgnoreCase(c.getName()))
+                .findFirst()
+                .orElseGet(() -> userContainerRepository.save(new UserContainer(user, "GENERAL")));
+
+        return trackProductInContainer(userId, generalContainer.getId(), request);
     }
 
     @Transactional(readOnly = true)
@@ -142,7 +206,7 @@ public class WatchlistService {
         if (request == null) {
             throw new IllegalArgumentException("Update payload must not be null");
         }
-        userContainerRepository.findByIdAndUserId(containerId, userId)
+        UserContainer container = userContainerRepository.findByIdAndUserId(containerId, userId)
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "Container " + containerId + " not found for user " + userId));
 
@@ -150,6 +214,9 @@ public class WatchlistService {
                 .filter(ci -> ci.getContainer().getId().equals(containerId))
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "Tracked item " + itemId + " not found in container " + containerId));
+
+        BigDecimal previousTarget = item.getTargetPrice();
+        boolean wasAlertEnabled = item.isAlertEnabled();
 
         if (request.targetPrice() != null) {
             if (request.targetPrice().compareTo(BigDecimal.ZERO) <= 0) {
@@ -162,7 +229,22 @@ public class WatchlistService {
         }
 
         ContainerItem saved = containerItemRepository.save(item);
-        return buildTrackedItemResponse(saved, saved.getCanonicalProduct());
+        CanonicalProduct hub = saved.getCanonicalProduct();
+
+        boolean targetIncreased = request.targetPrice() != null && saved.getTargetPrice().compareTo(previousTarget) > 0;
+        boolean newlyEnabled = !wasAlertEnabled && saved.isAlertEnabled();
+
+        if (saved.isAlertEnabled() && (targetIncreased || newlyEnabled)) {
+            storeListingRepository.findByCanonicalProductId(hub.getId()).stream()
+                    .filter(StoreListing::isInStock)
+                    .filter(l -> l.getCurrentPrice() != null && l.getCurrentPrice().compareTo(saved.getTargetPrice()) <= 0)
+                    .min(Comparator.comparing(StoreListing::getCurrentPrice))
+                    .ifPresent(bestListing -> publishAlertForListing(
+                            saved, hub, bestListing, container.getUser().getEmail()
+                    ));
+        }
+
+        return buildTrackedItemResponse(saved, hub);
     }
 
     @Transactional
@@ -177,7 +259,11 @@ public class WatchlistService {
                         "Tracked item " + itemId + " not found in container " + containerId));
 
         Long canonicalProductId = item.getCanonicalProduct().getId();
+
+        alertNotificationRepository.deleteByContainerItemIds(List.of(item.getId()));
         containerItemRepository.delete(item);
+        containerItemRepository.flush();
+
         priceAnalyticsService.syncWatcherCount(canonicalProductId);
     }
 
@@ -203,6 +289,26 @@ public class WatchlistService {
                         )))
                 .sorted(Comparator.comparing(PriceHistoryPointResponse::recordedAt))
                 .toList();
+    }
+
+    private void publishAlertForListing(
+            ContainerItem item,
+            CanonicalProduct hub,
+            StoreListing listing,
+            String recipientEmail
+    ) {
+        eventPublisher.publishEvent(new PriceDropDetectedEvent(
+                item.getId(),
+                listing.getId(),
+                hub.getId(),
+                hub.getCanonicalName(),
+                listing.getStoreName(),
+                listing.getCanonicalUrl(),
+                recipientEmail,
+                listing.getCurrentPrice(),
+                item.getTargetPrice(),
+                Instant.now()
+        ));
     }
 
     private TrackedItemResponse buildTrackedItemResponse(ContainerItem item, CanonicalProduct hub) {

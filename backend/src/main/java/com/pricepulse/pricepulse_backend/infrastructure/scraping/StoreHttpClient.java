@@ -24,6 +24,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 
 @Component
@@ -34,6 +36,7 @@ public class StoreHttpClient {
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(20);
     private static final long MIN_STORE_GAP_MS = 2_500L;
     private static final long MAX_JITTER_MS = 1_500L;
+    private static final Pattern SOULED_STORE_SLUG_PATTERN = Pattern.compile("/product/([^/?#]+)");
 
     private static final Set<StoreType> BROWSER_FIRST_STORES = Set.of(StoreType.AJIO, StoreType.MYNTRA);
 
@@ -76,6 +79,19 @@ public class StoreHttpClient {
             applyPolitenessDelay(storeType);
         }
 
+        if (storeType == StoreType.SOULED_STORE) {
+            return fetchSouledStorePayload(canonicalUrl);
+        }
+
+        if (BROWSER_FIRST_STORES.contains(storeType)
+                && playwrightHtmlFetcher != null
+                && playwrightHtmlFetcher.isEnabled()) {
+            log.info("Routing {} directly through Playwright browser session", storeType);
+            String renderedHtml = playwrightHtmlFetcher.fetchRenderedHtml(storeType, canonicalUrl);
+            validateNotBotWall(storeType, renderedHtml);
+            return renderedHtml;
+        }
+
         try {
             return fetchViaHttpClient(storeType, canonicalUrl);
         } catch (ScrapingException ex) {
@@ -90,6 +106,81 @@ public class StoreHttpClient {
                 return renderedHtml;
             }
             throw ex;
+        }
+    }
+
+    private String fetchSouledStorePayload(String canonicalUrl) {
+        String slug = extractSouledStoreSlug(canonicalUrl);
+        if (slug.isEmpty()) {
+            return fetchViaHttpClient(StoreType.SOULED_STORE, canonicalUrl);
+        }
+
+        String pageHtml;
+        try {
+            pageHtml = fetchViaHttpClient(StoreType.SOULED_STORE, canonicalUrl);
+        } catch (ScrapingException ex) {
+            log.debug("Souled Store HTML shell unavailable for {}, using slug metadata fallback: {}", slug, ex.getMessage());
+            pageHtml = "<html><head><title>" + slug + "</title></head><body></body></html>";
+        }
+
+        String pricingUrl = "https://api.thesouledstore.com/api/v2/product/" + slug + "/pricing";
+        String inventoryUrl = "https://api.thesouledstore.com/api/v2/product/" + slug + "/inventory";
+
+        String pricingJson = fetchJson(StoreType.SOULED_STORE, pricingUrl, canonicalUrl);
+        String inventoryJson = "{}";
+        try {
+            inventoryJson = fetchJson(StoreType.SOULED_STORE, inventoryUrl, canonicalUrl);
+        } catch (ScrapingException ex) {
+            log.warn("Souled Store inventory fetch failed for {}: {}", slug, ex.getMessage());
+        }
+
+        String safePricing = pricingJson.replace("</", "<\\/");
+        String safeInventory = inventoryJson.replace("</", "<\\/");
+
+        return pageHtml
+                + "\n<script id=\"__PRICEPULSE_SOULED_STORE_PRICING__\" type=\"application/json\">"
+                + safePricing
+                + "</script>"
+                + "\n<script id=\"__PRICEPULSE_SOULED_STORE_INVENTORY__\" type=\"application/json\">"
+                + safeInventory
+                + "</script>";
+    }
+
+    private String extractSouledStoreSlug(String canonicalUrl) {
+        Matcher matcher = SOULED_STORE_SLUG_PATTERN.matcher(URI.create(canonicalUrl).getPath());
+        return matcher.find() ? matcher.group(1).trim() : "";
+    }
+
+    private String fetchJson(StoreType storeType, String apiUrl, String refererUrl) {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(apiUrl))
+                .timeout(REQUEST_TIMEOUT)
+                .header("User-Agent", pickUserAgent())
+                .header("Accept", "application/json, text/plain, */*")
+                .header("Accept-Language", "en-IN,en-GB;q=0.9,en-US;q=0.8,en;q=0.7")
+                .header("Accept-Encoding", "gzip")
+                .header("Origin", "https://www.thesouledstore.com")
+                .header("Referer", refererUrl)
+                .GET()
+                .build();
+
+        try {
+            HttpResponse<byte[]> response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            int status = response.statusCode();
+
+            if (status == 429 || status == 403 || status == 503) {
+                throw new ScrapingException("Blocked or rate-limited by " + storeType + " API (HTTP " + status + ")", status);
+            }
+            if (status < 200 || status >= 300) {
+                throw new ScrapingException("Unexpected HTTP status " + status + " from " + storeType + " API", status);
+            }
+
+            return decodeBody(response);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ScrapingException("API fetch interrupted for " + apiUrl, e);
+        } catch (IOException e) {
+            throw new ScrapingException("Network I/O error fetching " + apiUrl + ": " + e.getMessage(), e);
         }
     }
 

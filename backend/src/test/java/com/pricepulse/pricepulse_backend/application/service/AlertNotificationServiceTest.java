@@ -47,7 +47,7 @@ class AlertNotificationServiceTest {
 
     @Test
     void shouldDispatchAndPersistAlertWhenNoRecentNotificationExists() {
-        User user = new User("aayush@example.com", "hash");
+        User user = new User("insaan@example.com", "hash");
         UserContainer container = new UserContainer(user, "Deals");
         CanonicalProduct hub = new CanonicalProduct("Kvetoo Sweater", "Sweaters", "Kvetoo", "GREEN_L");
         ContainerItem item = new ContainerItem(container, hub, new BigDecimal("1000.00"));

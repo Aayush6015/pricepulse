@@ -93,11 +93,29 @@ public class AlertNotificationService {
                         alert.getStoreListing().getCanonicalUrl(),
                         alert.getTriggeredPrice(),
                         alert.getTargetPrice(),
+                        alert.isRead(),
+                        alert.getSentAt(),
                         alert.getChannel(),
-                        alert.getDeliveryStatus(),
-                        alert.getSentAt()
+                        alert.getDeliveryStatus()
                 ))
                 .toList();
+    }
+
+    @Transactional
+    public void markAlertAsRead(Long userId, Long alertId) {
+        if (!userRepository.existsById(userId)) {
+            throw new ResourceNotFoundException("User not found with id: " + userId);
+        }
+
+        AlertNotification alert = alertNotificationRepository
+                .findByIdAndContainerItemContainerUserId(alertId, userId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Alert " + alertId + " not found for user " + userId));
+
+        if (!alert.isRead()) {
+            alert.setRead(true);
+            alertNotificationRepository.save(alert);
+        }
     }
 
     private boolean isWithinCooldownWithoutFurtherDrop(PriceDropDetectedEvent event) {

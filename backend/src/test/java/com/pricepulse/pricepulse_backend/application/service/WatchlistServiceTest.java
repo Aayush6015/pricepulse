@@ -6,6 +6,7 @@ import com.pricepulse.pricepulse_backend.domain.exception.DuplicateResourceExcep
 import com.pricepulse.pricepulse_backend.domain.model.StoreType;
 import com.pricepulse.pricepulse_backend.infrastructure.persistence.entity.*;
 import com.pricepulse.pricepulse_backend.infrastructure.persistence.repository.*;
+import org.springframework.context.ApplicationEventPublisher;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -32,21 +33,26 @@ class WatchlistServiceTest {
     @Mock private PriceHistoryRepository priceHistoryRepository;
     @Mock private ProductIngestionService productIngestionService;
     @Mock private PriceAnalyticsService priceAnalyticsService;
+    @Mock private AlertNotificationRepository alertNotificationRepository;
+    @Mock private ApplicationEventPublisher eventPublisher;
+    
 
     private WatchlistService watchlistService;
 
     @BeforeEach
     void setUp() {
         watchlistService = new WatchlistService(
-                userRepository,
-                userContainerRepository,
-                containerItemRepository,
-                canonicalProductRepository,
-                storeListingRepository,
-                priceHistoryRepository,
-                productIngestionService,
-                priceAnalyticsService
-        );
+            userRepository,
+            userContainerRepository,
+            containerItemRepository,
+            canonicalProductRepository,
+            storeListingRepository,
+            priceHistoryRepository,
+            alertNotificationRepository,
+            productIngestionService,
+            priceAnalyticsService,
+            eventPublisher
+    );
     }
 
     @Test

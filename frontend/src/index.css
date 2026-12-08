@@ -1,0 +1,54 @@
+@import "tailwindcss";
+
+@theme {
+  --color-surface: #F4F3EE;
+  --color-on-surface: #141413;
+  --color-on-surface-variant: #57554E;
+  --color-surface-container: #FAF9F5;
+  --color-surface-container-low: #E8E6DF;
+  --color-surface-container-high: #E2E0D8;
+  --color-outline: #141413;
+  --color-outline-variant: #57554E;
+  --color-primary: #FF4F00;
+  --color-on-primary: #141413;
+  --color-primary-container: #D4FF00;
+  --color-on-primary-container: #141413;
+  --color-accent-lime: #D4FF00;
+  --color-on-accent-lime: #141413;
+  --color-error: #D9534F;
+  --color-on-error: #141413;
+  --color-error-container: #FCEAE9;
+  --color-on-error-container: #141413;
+
+  --font-display: "Syne", sans-serif;
+  --font-headline: "Syne", sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-mono);
+    background-color: var(--color-surface);
+    color: var(--color-on-surface);
+  }
+}
+
+.swiss-grid-bg {
+  background-color: #F4F3EE;
+  background-image:
+    linear-gradient(to right, #E2E0D8 1px, transparent 1px),
+    linear-gradient(to bottom, #E2E0D8 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+.hard-shadow-lg {
+  box-shadow: 6px 6px 0px #141413;
+}
+
+.hard-shadow-md {
+  box-shadow: 4px 4px 0px #141413;
+}
+
+.hard-shadow-sm {
+  box-shadow: 3px 3px 0px #141413;
+}

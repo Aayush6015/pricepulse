@@ -8,6 +8,7 @@ import org.jsoup.nodes.Element;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.net.URI;
 import java.util.Arrays;
 import java.util.Locale;
@@ -167,7 +168,7 @@ public class MyntraDomExtractor implements DomExtractorStrategy {
             return null;
         }
         try {
-            BigDecimal value = new BigDecimal(digits);
+            BigDecimal value = new BigDecimal(digits).setScale(2, RoundingMode.HALF_UP);
             return value.compareTo(BigDecimal.ZERO) > 0 ? value : null;
         } catch (NumberFormatException e) {
             return null;

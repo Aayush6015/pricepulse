@@ -32,8 +32,11 @@ public class AlertNotification {
     @Column(nullable = false, length = 32)
     private String channel = "LOG";
 
-    @Column(name = "delivery_status",nullable = false, length = 32)
+    @Column(name = "delivery_status", nullable = false, length = 32)
     private String deliveryStatus = "SENT";
+
+    @Column(name = "is_read", nullable = false)
+    private boolean read = false;
 
     @Column(name = "sent_at", nullable = false, updatable = false)
     private Instant sentAt;
@@ -41,14 +44,14 @@ public class AlertNotification {
     protected AlertNotification() {}
 
     public AlertNotification(
-        ContainerItem containerItem,
-        StoreListing storeListing,
-        String recipientEmail,
-        BigDecimal triggeredPrice,
-        BigDecimal targetPrice,
-        String channel,
-        String deliveryStatus
-    ){
+            ContainerItem containerItem,
+            StoreListing storeListing,
+            String recipientEmail,
+            BigDecimal triggeredPrice,
+            BigDecimal targetPrice,
+            String channel,
+            String deliveryStatus
+    ) {
         this.containerItem = containerItem;
         this.storeListing = storeListing;
         this.recipientEmail = recipientEmail;
@@ -59,11 +62,12 @@ public class AlertNotification {
     }
 
     @PrePersist
-    void onCreate(){
-        if(this.sentAt == null){
+    void onCreate() {
+        if (this.sentAt == null) {
             this.sentAt = Instant.now();
         }
     }
+
     public Long getId() { return id; }
     public ContainerItem getContainerItem() { return containerItem; }
     public StoreListing getStoreListing() { return storeListing; }
@@ -72,6 +76,7 @@ public class AlertNotification {
     public BigDecimal getTargetPrice() { return targetPrice; }
     public String getChannel() { return channel; }
     public String getDeliveryStatus() { return deliveryStatus; }
+    public boolean isRead() { return read; }
+    public void setRead(boolean read) { this.read = read; }
     public Instant getSentAt() { return sentAt; }
-
 }
