@@ -34,10 +34,22 @@ public class SouledStoreDomExtractor implements DomExtractorStrategy {
         String pricingJson = extractEmbeddedScriptData(document, "#__PRICEPULSE_SOULED_STORE_PRICING__");
         String inventoryJson = extractEmbeddedScriptData(document, "#__PRICEPULSE_SOULED_STORE_INVENTORY__");
 
-        String title = extractTitle(document);
-        if (title.isBlank()) {
+        String rawTitle = extractTitle(document);
+        if (rawTitle.isBlank()) {
             throw new DomExtractionException("The Souled Store product title not found");
         }
+
+        String category = firstNonBlank(
+                firstNonBlankElementText(
+                        document,
+                        "[class*=\"prodCat\"]",
+                        "a[href^=\"/explore/\"] span",
+                        "[class*=\"category\"]"
+                ),
+                "Apparel"
+        );
+
+        String title = buildDescriptiveTitle(rawTitle, category);
 
         BigDecimal currentPrice = extractCurrentPrice(document, pricingJson);
         if (currentPrice == null) {
@@ -46,11 +58,6 @@ public class SouledStoreDomExtractor implements DomExtractorStrategy {
 
         BigDecimal mrp = extractMrp(document, pricingJson, currentPrice);
         boolean inStock = extractInStock(document, inventoryJson);
-
-        String category = firstNonBlank(
-                firstNonBlankElementText(document, "[class*=\"prodCat\"]", "[class*=\"category\"]"),
-                "Apparel"
-        );
 
         return new ScrapedProductData(
                 title,
@@ -61,6 +68,16 @@ public class SouledStoreDomExtractor implements DomExtractorStrategy {
                 category,
                 DomParsingUtils.extractVariantAttributes(title)
         );
+    }
+
+    private String buildDescriptiveTitle(String rawTitle, String category) {
+        if (category == null || category.isBlank() || category.equalsIgnoreCase("Apparel")) {
+            return rawTitle;
+        }
+        if (rawTitle.toLowerCase(Locale.ROOT).contains(category.toLowerCase(Locale.ROOT))) {
+            return rawTitle;
+        }
+        return rawTitle + " - " + category;
     }
 
     private String extractTitle(Document document) {
