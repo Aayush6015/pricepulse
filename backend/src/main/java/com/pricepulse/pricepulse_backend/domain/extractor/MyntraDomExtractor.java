@@ -29,6 +29,10 @@ public class MyntraDomExtractor implements DomExtractorStrategy {
 
     @Override
     public ScrapedProductData extract(Document document) {
+        if (document == null) {
+            throw new DomExtractionException("MYNTRA response document is null");
+        }
+
         // 1. Hydrated DOM selectors (when rendered via browser)
         String domBrand = firstNonBlankElementText(document, "h1.pdp-title", ".pdp-title");
         String domTitle = firstNonBlankElementText(document, "h1.pdp-name", ".pdp-name");
@@ -40,12 +44,15 @@ public class MyntraDomExtractor implements DomExtractorStrategy {
                 extractRegexGroup(ldBlock, "\"brand\"\\s*:\\s*\\{[^}]*?\"name\"\\s*:\\s*\"([^\"]+)\""),
                 extractRegexGroup(ldBlock, "\"brand\"\\s*:\\s*\"([^\"]+)\""));
 
-        // 3. Embedded window.__myx JSON state fallback
+        // 3. Embedded window.__myx JSON state and OpenGraph meta fallbacks
         String html = document.html();
         String myxBrand = firstNonBlank(
-                extractRegexGroup(html, "\"brand\"\\s*:\\s*\\{\\s*\"name\"\\s*:\\s*\"([^\"]+)\""),
+                extractRegexGroup(html, "\"brand\"\\s*:\\s*\\{[^}]*?\"name\"\\s*:\\s*\"([^\"]+)\""),
                 extractRegexGroup(html, "\"brandName\"\\s*:\\s*\"([^\"]+)\""));
-        String myxTitle = extractRegexGroup(html, "\"name\"\\s*:\\s*\"([^\"]+)\"\\s*,\\s*\"subTitle\"");
+        String myxTitle = firstNonBlank(
+                extractRegexGroup(html, "\"pdpData\"\\s*:\\s*\\{[\\s\\S]{0,1500}?\"name\"\\s*:\\s*\"([^\"]+)\""),
+                extractRegexGroup(html, "\"name\"\\s*:\\s*\"([^\"]+)\"\\s*,\\s*\"subTitle\""),
+                extractOgTitle(document));
 
         String brand = firstNonBlank(domBrand, ldBrand, myxBrand);
         String rawTitle = firstNonBlank(domTitle, ldTitle, myxTitle)
@@ -74,7 +81,9 @@ public class MyntraDomExtractor implements DomExtractorStrategy {
                 && document.selectFirst(".size-buttons-out-of-stock-label") == null;
         String resolvedBrand = brand.isBlank() ? "Unknown" : brand;
         BigDecimal mrp = extractMrp(document, html, price);
-        String category = "Apparel";
+        String category = firstNonBlank(
+                extractRegexGroup(html, "\"articleType\"\\s*:\\s*\\{[^}]*?\"typeName\"\\s*:\\s*\"([^\"]+)\""),
+                "Apparel");
 
         return new ScrapedProductData(
                 fullTitle,
@@ -96,6 +105,18 @@ public class MyntraDomExtractor implements DomExtractorStrategy {
         return "";
     }
 
+    private String extractOgTitle(Document document) {
+        Element ogMeta = document.selectFirst("meta[property=og:title], meta[name=og:title]");
+        if (ogMeta == null) {
+            return "";
+        }
+        return ogMeta.attr("content")
+                .replaceFirst("(?i)^Buy\\s+", "")
+                .replaceFirst("\\s+-\\s+[^|]+\\|\\s*Myntra.*$", "")
+                .replaceFirst("\\s*\\|\\s*Myntra.*$", "")
+                .trim();
+    }
+
     private String inferBrand(Document document, String cleanTitle) {
         Matcher titleMatcher = BRAND_PREFIX_PATTERN.matcher(cleanTitle);
         if (titleMatcher.find()) {
@@ -103,11 +124,11 @@ public class MyntraDomExtractor implements DomExtractorStrategy {
         }
 
         Element canonicalLink = document.selectFirst("link[rel=canonical]");
-        if (canonicalLink != null) {
-            String href = canonicalLink.attr("href");
+        String candidateUrl = canonicalLink != null ? canonicalLink.attr("href") : document.baseUri();
+        if (candidateUrl != null && !candidateUrl.isBlank()) {
             try {
-                String[] segments = URI.create(href).getPath().split("/");
-                if (segments.length >= 4 && !segments[2].equals("b")) {
+                String[] segments = URI.create(candidateUrl).getPath().split("/");
+                if (segments.length >= 4 && !segments[2].equals("b") && !segments[1].equals("p")) {
                     return Arrays.stream(segments[2].replace('+', ' ').replace('-', ' ').trim().split("\\s+"))
                             .map(w -> (w.equalsIgnoreCase("of") || w.equalsIgnoreCase("and"))
                                     ? w.toLowerCase(Locale.ROOT)
@@ -115,7 +136,7 @@ public class MyntraDomExtractor implements DomExtractorStrategy {
                             .collect(Collectors.joining(" "));
                 }
             } catch (Exception ignored) {
-                // Fall back to Unknown if canonical href is relative or malformed
+                // Fall back to Unknown if URL is relative or malformed
             }
         }
         return "Unknown";
@@ -138,7 +159,8 @@ public class MyntraDomExtractor implements DomExtractorStrategy {
         }
 
         String myxPriceText = firstNonBlank(
-                extractRegexGroup(html, "\"discountedPrice\"\\s*:\\s*(\\d+(?:\\.\\d+)?)"),
+                extractRegexGroup(html, "\"discountedPrice\"\\s*:\\s*\"?(\\d+(?:\\.\\d+)?)\"?"),
+                extractRegexGroup(html, "\"discounted\"\\s*:\\s*\"?(\\d+(?:\\.\\d+)?)\"?"),
                 extractRegexGroup(html, "\"price\"\\s*:\\s*\"?(\\d+(?:\\.\\d+)?)\"?"));
         return parsePrice(myxPriceText);
     }
