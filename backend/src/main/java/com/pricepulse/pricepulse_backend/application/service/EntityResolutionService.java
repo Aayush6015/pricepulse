@@ -20,7 +20,7 @@ import java.util.*;
 public class EntityResolutionService {
 
     private static final double MATCH_THRESHOLD = 0.65;
-    private static final Duration INITIAL_POLL_INTERVAL = Duration.ofHours(6);
+    private static final Duration INITIAL_POLL_INTERVAL = Duration.ofSeconds(100);
 
     private static final Set<String> STOP_WORDS = Set.of(
             "men", "mens", "women", "womens", "unisex", "for", "with", "and", "the",
